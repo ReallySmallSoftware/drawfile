@@ -123,8 +123,8 @@ case.
 | Bits | Meaning |
 | --- | --- |
 | 0 to 1 | Join: 0 mitred, 1 round, 2 bevelled |
-| 2 to 3 | Start cap: 0 butt, 1 round, 2 square, 3 triangle |
-| 4 to 5 | End cap, with the same values |
+| 2 to 3 | End cap: 0 butt, 1 round, 2 square, 3 triangle |
+| 4 to 5 | Start cap, with the same values |
 | 6 | Winding rule: 0 non-zero, 1 even-odd |
 | 7 | Dash pattern follows the style word |
 | 16 to 23 | Triangle cap width, in 1/16 of the line width |
