@@ -2,17 +2,17 @@
 
 A Draw file is a header followed by zero or more objects. Words are little-endian. Coordinates are signed Draw units, 1/46080 inch (256 per OS unit), with y increasing upwards. A colour is `&BBGGRR00`. `&FFFFFFFF` is transparent.
 
-An object's bounding box should enclose the largest area it can paint. This DrawFile uses it to skip objects that miss the area being redrawn. Its overlap test treats both low and high edges as inclusive. A box that is too small can therefore cause an object to be skipped; XDRW layers are also limited to their computed box. An object this DrawFile does not recognise is skipped by its size word. A type whose value, after the DrawPlus and Vector bytes described below, is `&100` or greater is first offered to `Service_DrawObjectRender`, and is left undrawn if that service is not claimed.
+An object's bounding box should enclose the largest area it can paint. A box that is too small can cause the object to be skipped or clipped. Use the size word to skip an unrecognised object. RISC OS may offer unrecognised types of `&100` or greater, after decoding the DrawPlus and Vector bytes below, to another renderer.
 
 ## Rendering model
 
-Draw coordinates are signed integers in Draw units, 1/46080 inch (1/640 point), with y increasing upwards. `DrawFile_Render` applies its supplied affine transformation to those coordinates; if none is supplied, it uses the identity transformation. The matrix coefficients are 16.16 and its translations are in Draw units. The resulting coordinates are mapped to the current screen, sprite or printer output.
+Draw coordinates are signed integers in Draw units, 1/46080 inch (1/640 point), with y increasing upwards. An output transformation, if supplied, maps those coordinates to the output. Its matrix coefficients are 16.16 and its translations are in Draw units. The default transformation is the identity.
 
 Objects are rendered in file order. Later objects are painted over earlier objects. Groups render their children in order; a replicate or radiate renders each generated copy in the order produced by its container.
 
-The stored bounding box is used for redraw culling. A renderer can skip an object whose box does not overlap the requested redraw area. XDRW off-screen layers are also allocated from the tagged object's box, joined with CONTENT object boxes. Painting outside an object's box can therefore be skipped or clipped. Boxes should include all fills, strokes, images and transformed content.
+The stored bounding box is used for redraw culling. A renderer can skip an object whose box does not overlap the requested redraw area. Boxes should include all fills, strokes, images and transformed content.
 
-The format specifies geometry, colour, transparency and compositing. It does not specify the renderer's anti-aliasing or coverage method, palette dithering, caches, the size of a gradient lookup table, coarse radial-gradient evaluation, or how non-path objects are made translucent in layers. Those are implementation details. This implementation's coverage and quality choices are described in XDraw.
+The format specifies geometry, colour, transparency and compositing. It does not specify rasterisation or caching methods.
 
 ## Header
 
@@ -86,20 +86,17 @@ Each entry is a font number (one byte, non-zero) and a null-terminated font name
 | 48 | 4 | y of the start of the baseline |
 | 52 | n | Null-terminated text, then 0 to 3 zero bytes to the next word |
 
-For a non-zero font number, the renderer finds the named font and paints
-the string with `Font_Paint` at the transformed baseline. The size fields
-are in 1/640 of a point; the Font Manager receives them divided by 40,
-in 1/16-point units.
+For a non-zero font number, the string is drawn in the named font at
+the transformed baseline.
 The fill word supplies the foreground colour. The background hint supplies
 the background used for anti-aliasing. A transparent hint enables font
 blending where the renderer supports it. See the [Font Manager
 PRM](https://www.riscos.com/support/developers/prm/fontmanager.html).
 
-Font number 0 selects the system font and is not in the font table. The
-renderer draws each glyph as a system-font sprite. Its horizontal
-transform maps 16 OS units to `xsize` Draw units, and its vertical
-transform maps 32 OS units to `ysize` Draw units. Its origin is at
-`(base.x, base.y - ysize/8)` before the DrawFile transformation.
+Font number 0 selects the system font and is not in the font table.
+Its horizontal transform maps 16 OS units to `xsize` Draw units. Its
+vertical transform maps 32 OS units to `ysize` Draw units. Its origin is at
+`(base.x, base.y - ysize/8)` before the output transformation.
 
 Characters are in the ranges 32 to 126 and 128 to 255. If a named font
 is unavailable, text and transformed text use Homerton.Medium, or are
@@ -130,7 +127,7 @@ case.
 | 16 to 23 | Triangle cap width, in 1/16 of the line width |
 | 24 to 31 | Triangle cap length, in 1/16 of the line width |
 
-The renderer passes triangle cap values multiplied by 16 to `Draw_ProcessPath`, whose cap units are 1/256 of the line width. `Draw_ProcessPath` also applies a mitre limit; the renderer's default is 10.
+The default mitre limit is 10.
 
 ### Dash pattern
 
@@ -154,7 +151,7 @@ Each component is a word and then none, one or three coordinate pairs.
 
 Bits 8 to 31 of the component word are zero.
 
-The renderer sends paths to [Draw_ProcessPath](https://www.riscosopen.org/wiki/documentation/show/Draw_ProcessPath). It flattens a path at the render flatness. For a stroke, it thickens the flattened path and flattens it again. Open sub-paths are closed for filling. A stroke is at least one device pixel wide; width 0 has the same minimum. The XDRW renderer accepts at most 64 dash lengths and uses the fallback when a path's dash pattern exceeds that limit.
+Open sub-paths are closed for filling. A stroke is at least one device pixel wide; width 0 has the same minimum. The XDRW renderer accepts at most 64 dash lengths and uses the fallback when a path's dash pattern exceeds that limit.
 
 ## Sprite (type 5)
 
@@ -204,7 +201,7 @@ The bounding box covers the fallback, the CONTENT objects, the strokes and the i
 
 Check USE first. It is honoured only when its data is exactly 32 bytes and the fallback is an empty group of size 36 bytes. Otherwise it is ignored. A USE draws nothing if its opacity is at most zero, its matrix is singular (`a·d = b·c`), its target is missing or circular, or it would be more than four USEs deep.
 
-ID is honoured only when its record data is exactly four bytes. Next apply the Previews and Flat quality checks, then expand MORPH, then render the target and apply the main pipeline. The target is CONTENT when present, otherwise the fallback. IMAGE or IMAGEZ replaces that target.
+ID is honoured only when its record data is exactly four bytes. Expand MORPH before applying the main composition rules. The target is CONTENT when present, otherwise the fallback. IMAGE or IMAGEZ replaces that target.
 
 FILL, STROKE, STROKES and STROKEX affect a single path target only. If CONTENT has more than one object, its paths use their own Draw colours; the XDRW path paints and styles are ignored. This also applies to path objects nested in a CONTENT group.
 
@@ -230,7 +227,7 @@ Path objects. For each pixel, use the maximum fill coverage of the paths, with e
 
 #### MASK (7)
 
-One word of mode, then Draw objects drawn into a separate layer to form the mask, with colour mapping disabled. Mode 0 uses luminance: `m = (54R + 183G + 19B)/256` from the premultiplied mask pixel. Mode 1 uses the mask alpha. Other values use luminance. The target's premultiplied RGBA is multiplied by `m`; a transparent mask pixel is black and hides the target. A record shorter than one word is ignored.
+One word of mode, then Draw objects that form the mask. Use their colours without output palette mapping. Mode 0 uses luminance: `m = (54R + 183G + 19B)/256` from the premultiplied mask pixel. Mode 1 uses the mask alpha. Other values use luminance. The target's premultiplied RGBA is multiplied by `m`; a transparent mask pixel is black and hides the target. A record shorter than one word is ignored.
 
 #### IMAGE (8)
 
@@ -248,7 +245,7 @@ Pixel (u, v), measured from the top left, is placed at `(e, f) + [a c; b d] (256
 
 Invalid dimensions or a short pixel array select the fallback. Extra pixel bytes are ignored.
 
-Pixels in the stored image are unpremultiplied. They are premultiplied before filtering. Bilinear filtering samples the four nearest pixel centres, at half-integer image coordinates, and clamps at the image edges. `Nearest` quality selects the nearest pixel. An image covers the parallelogram of its transformed rectangle.
+Pixels in the stored image are unpremultiplied. They are premultiplied before filtering. Bilinear filtering samples the four nearest pixel centres, at half-integer image coordinates, and clamps at the image edges. An image covers the parallelogram of its transformed rectangle.
 
 #### APPDATA (9)
 
@@ -297,9 +294,9 @@ A keyframe that is an XDRW object has the opacity of its OPACITY record multipli
 
 Step `i` between a pair uses `t = round(65536·i/(steps+1))` for `i = 0..steps`. The last pair also draws `i = steps+1`, its end keyframe.
 
-When there are no FILL, STROKE, IMAGE, MASK, CLIP or BLEND records and OPACITY is 1, each shape is drawn directly at its own opacity. Otherwise the expanded shapes become CONTENT, translucent steps are wrapped, and the normal layer pipeline applies to the whole morph.
+Each shape has its own opacity. The normal composition rules apply to the whole expanded morph.
 
-A step's box is the box of its path coordinates and Bezier control points. If it has an outline of non-zero width, the box is padded by five times the width for mitred joins, or by half the width plus one Draw unit for other joins.
+The bounds must cover the expanded shapes, including their strokes.
 
 The fallback is normally a group of the keyframes, or of the expanded shapes. If the keyframes are unsuitable, or the shapes cannot be made, the keyframes are drawn without morphing.
 
@@ -330,24 +327,22 @@ A clone. The record data is exactly eight words: the target ID, a, b, c, d (16.1
 
 The fallback must be an empty group of size 36 bytes. For correct
 culling, the tagged object's box must cover the transformed target; give
-the empty fallback the same box. The renderer does not check these box
-contents when deciding whether USE is valid, but an undersized box can
-skip or clip the clone. A USE draws nothing if its opacity is at most
+the empty fallback the same box. An undersized box can skip or clip
+the clone. A USE draws nothing if its opacity is at most
 zero, the matrix is singular (`a·d = b·c`), the target is missing or
 circular, or the reference chain is more than four USEs deep. With the
 required empty fallback, older software draws nothing for the clone. A writer
 may instead use a resolved fallback for older readers, but this
 renderer then ignores USE and draws that copy, because the fallback is not empty; such a
 copy must not contain ID records. A forward reference works. IDs are
-found once per render, in groups, fallbacks,
-CONTENT, MASK and supported Vector containers, and only in the stored
-objects, not in the copies drawn for a USE.
+resolved in stored objects, including groups, fallbacks, CONTENT, MASK
+and supported Vector containers, but not in copies drawn for a USE.
 
 #### Layer composition
 
-When a layer is needed, the target is rendered into a premultiplied RGBA layer. Its device box is the tagged object's box joined with the boxes of all CONTENT objects. A MASK is rendered into a second layer with colour mapping disabled. The target is scaled by the mask alpha, or by `(54R + 183G + 19B)/256` from the premultiplied mask pixel in luminance mode. Transparent mask pixels are black and hide the target. CLIP coverage is then applied, followed by OPACITY and BLEND or premultiplied source-over. Source-over is `dst = src + dst·(1 − αs)`.
+Use premultiplied RGBA for composition. Apply MASK, CLIP coverage and OPACITY in that order, then BLEND or premultiplied source-over. Source-over is `dst = src + dst·(1 − αs)`.
 
-A single path target with no MASK or BLEND is drawn directly when opacity is 1 or there is only one paint. The order is fill, STROKES entries from first to last, then the path outline. If opacity is below 1 and at least two paints are present, a layer prevents overlapping paints from being shown twice.
+For a single path, paint the fill, STROKES entries from first to last, then the path outline. Apply object opacity once to the combined result.
 
 CLIP uses the per-pixel maximum fill coverage of its path objects. Each path uses its own winding rule. Outlines and non-path objects are ignored.
 
@@ -382,27 +377,19 @@ A picture paint then has an IMAGEZ body, the data of record 11 without its type 
 
 An unknown kind, or a paint too short for its kind, selects the fallback.
 
-Picture pixels are unpremultiplied and are premultiplied before filtering. Bilinear sampling uses the four nearest pixel centres at half-integer coordinates and clamps at image edges. `Nearest` quality uses the nearest pixel. A non-repeating picture is transparent outside its footprint; a repeating picture wraps in both axes.
+Picture pixels are unpremultiplied and are premultiplied before filtering. Bilinear sampling uses the four nearest pixel centres at half-integer coordinates and clamps at image edges. A non-repeating picture is transparent outside its footprint; a repeating picture wraps in both axes.
 
-#### Limits of the renderer
+#### Renderer compatibility
 
-An off-screen buffer is used for OPACITY, MASK, BLEND, CONTENT that contains more than one path, and a path whose fill and outline are both translucent. A buffer is at most 4 million pixels. Deeper than four nested buffers, the object is drawn as its fallback. If the buffer cannot be claimed, the fallback is drawn.
+This renderer may draw the fallback when the output mode is unsupported or the extension exceeds rendering resource limits. These limits do not change the file layout.
 
-On the screen, this implementation evaluates a radial paint at the corners of each 4 by 4 pixels and blends in between. Printing evaluates every pixel. `DrawFile$Quality` can force a coarser picture for every XDRW object drawn while it is set. It is ignored while printing. The words are `Nearest`, `Coarse`, `Aliased`, `Previews`, `Flat`, `Full`, `Fast` (Nearest and Coarse) and `Draft` (all of the reductions). `Previews` draws picture fallbacks and does not decompress IMAGEZ. `Flat` draws the fallback of a gradient.
-
-The following are implementation details, not format rules: the exact-area coverage rasteriser uses 1/256-pixel precision, clamps non-zero coverage at 1 and folds even-odd coverage; Aliased quality uses a 50% coverage threshold; this renderer uses a 256-entry gradient table and palette dithering; and its caches do not change the rendered result. For non-path objects in an off-screen layer, it can render once on black and once on white to recover premultiplied colour and alpha. None of these choices is required of another renderer.
-
-Printing draws each XDRW object into a buffer at the printer's resolution, at most 300 dpi and lower when the object would need more than 2 million pixels, and plots it as a 32bpp sprite with a mask. An object that is partly transparent or blended is first drawn over the earlier objects of the diagram on white, so the sprite is opaque.
-
-`DrawFile_DeclareFonts` declares fonts in fallback objects only. Text that exists only in CONTENT or MASK is not declared. The same text belongs in the fallback, or it has to be converted to paths.
-
-With the bounding-box flags of `DrawFile_Render` set, an XDRW object is drawn as its fallback.
+RISC OS font declaration uses the fallback only. Put text from CONTENT or MASK in the fallback, or convert it to paths.
 
 ### Document settings, tag `&1601` (`"XDOC"`)
 
 The same layout as an XDRW object: fallback, version 1, checksum, flags 0, and then records. The records are APPDATA. This DrawFile does not interpret them. It draws the fallback, which draws nothing: a path with transparent fill and outline, width 0, style 0, and the components move, line, end. Its bounding box is the point (x, y, x, y) inside the drawing's box. A file has at most one, at the top level after the font table. A reader uses the first it finds.
 
-The data is the drawing's own settings: layer names, grid, guides, colour swatches, page setup. It is private to the application named in the APPDATA record.
+The data is document-level metadata private to the application named in the APPDATA record.
 
 ## Text area (type 9)
 
@@ -474,8 +461,7 @@ used as a line break. Left alignment leaves the start unchanged;
 centred and right alignment offset the line within the remaining
 width. Double alignment distributes the remaining width across spaces,
 or between letters when there are no spaces, and is not applied to the
-last line. Text is processed in a 255-byte buffer, so a longer line can
-be flushed in chunks and may not be justified as one line.
+last line. In this renderer, long lines may be split and justified separately.
 
 A single unescaped newline between words acts as a space. A run of
 blank lines advances by line and paragraph spacing. A backslash
@@ -485,8 +471,8 @@ advances down by the line spacing. When it passes a column's bottom,
 layout continues at the top of the next column. Text beyond the last
 column is not drawn.
 
-Each formatted line is sent to the Font Manager at its computed
-position, using the selected font and current colours.
+Draw each formatted line at its computed position, using the selected
+font and current colours.
 
 ## Text column (type 10)
 
@@ -530,13 +516,12 @@ laid out in object order and are legal only inside a text area.
 | 76 | 4 | y of the baseline start |
 | 80 | n | Null-terminated text, then padding to a word |
 
-For a named font, the renderer composes this matrix with the DrawFile
-transformation and passes it to `Font_Paint`. The baseline is transformed
-separately by the DrawFile matrix and is the text origin. The stored
-matrix translation is included in the glyph transform. The fill and
-background hint work as for type 1. Bit 0 enables kerning and bit 1
+For a named font, compose this matrix with the output transformation.
+The baseline is transformed separately by the output matrix and is the
+text origin. The stored matrix translation is included in the glyph
+transform. The fill and background hint work as for type 1. Bit 0 enables kerning and bit 1
 enables right-to-left painting. Bit 2 underlines the string, using a
-Font Manager underline position of -25 and thickness 15, each in 1/256
+position of -25 and thickness 15, each in 1/256
 of the font size. The units for Font Manager paint commands are
 described in [Font_Paint Special Characters](https://www.riscosopen.org/wiki/documentation/show/Font_Paint%20Special%20Characters).
 
@@ -571,13 +556,10 @@ for type 5.
 | 68 | n | A JFIF stream, padded with 0 to 3 bytes to the next word |
 
 The width and height are in Draw units; xdpi and ydpi are pixels per
-inch. These four words are derived from `JPEG_Info`. The renderer
-composes the stored matrix with the DrawFile transformation and passes
-it, the JFIF data and its length to `JPEG_PlotTransformed`. This is a
-Draw-style transformation matrix, with the same meaning as the matrix
-for a transformed sprite. It determines the image placement and scale;
-the renderer does not use the four metadata words to construct or alter
-it. The JPEG data length must be positive and fit within the object.
+inch. These four words are metadata. The stored matrix has the same
+meaning as for a transformed sprite and determines placement and scale.
+Compose it with the output transformation. The JPEG data length must
+be positive and fit within the object.
 See the [Draw file format
 PRM](https://www.riscos.com/support/developers/prm/fileformat.html)
 and [JPEG PRM](https://www.riscos.com/support/developers/prm/jpeg.html).
@@ -588,7 +570,7 @@ A further !Draw object for the grid. This DrawFile does not draw it and does not
 
 ## DrawPlus and Vector objects
 
-DrawPlus (Jonathan Marten) and Vector use types 100 to 109, in files
+DrawPlus and Vector use types 100 to 109, in files
 whose type is `&AFF` (Draw), `&C56` (VecFile) or `&810` (a DrawLib
 library). The file header is an ordinary `"Draw"` header. Layouts below
 are the ones this DrawFile reads. A malformed object of one of these
@@ -609,7 +591,7 @@ Drawn as the contained object. The name and the time are not interpreted.
 
 ### Settings (101)
 
-Editor settings. Recognised so that it is not offered to `Service_DrawObjectRender`, and not drawn.
+Editor settings. Recognised and not drawn.
 
 ### Simple replicate (102)
 
@@ -652,7 +634,7 @@ No data beyond the header. Legal inside a general replicate, where the bounding 
 | 24 | n | One object, the contents |
 | | n | One path, the clip |
 
-The contents are clipped to the path. The path's fill is not drawn. Its outline is drawn on top when it has an outline colour. Clipping uses the same off-screen renderer as an XDRW mask, so it runs on the screen and in a sprite at 32, 16 or 8 bits per pixel. When printing, in any other mode, or when the buffer cannot be claimed, the contents are drawn unclipped and the outline is still drawn.
+The contents are clipped to the path. The path's fill is not drawn. Its outline is drawn on top when it has an outline colour. This renderer draws the contents unclipped when printing or when clipping is unavailable. It still draws the outline.
 
 ### Radiate (106)
 
@@ -683,4 +665,4 @@ Compressed Draw files start with `"DrwC"` rather than `"Draw"`. Chameleon, Poste
 
 !Draw has transformed variants of the text area and the text column. !Draw never writes them, and this DrawFile has no implementation of them.
 
-Vantage object types, and Vantage tags other than an ordinary type 7, are not special-cased. A Vantage tag is drawn as its enclosed object. A Vantage object type is skipped, after `Service_DrawObjectRender` when the type is `&100` or above. Objects whose top byte is non-zero, which is how Vantage records a page and a family, are not reduced to the type in the low byte.
+Vantage object types, and Vantage tags other than an ordinary type 7, are not special-cased. A Vantage tag is drawn as its enclosed object. Vantage object types are handled as unrecognised types. Objects whose top byte is non-zero, which is how Vantage records a page and a family, are not reduced to the type in the low byte.

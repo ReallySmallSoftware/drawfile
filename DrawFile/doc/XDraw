@@ -13,10 +13,10 @@ units (1/46080 inch, 256 per OS unit).
 Rendering model
 ---------------
 
-Draw coordinates have y increasing upwards. DrawFile_Render applies its
-supplied affine transformation, or the identity if none is supplied.
-Matrix coefficients are 16.16 and translations are in Draw units. The
-result is mapped to the current screen, sprite or printer output.
+Draw coordinates have y increasing upwards. An output transformation,
+if supplied, maps those coordinates to the output. Its matrix
+coefficients are 16.16 and its translations are in Draw units. The
+default transformation is the identity.
 
 Objects are rendered in file order. Later objects are painted over
 earlier ones. Groups render their children in order. Replicate and
@@ -24,17 +24,12 @@ radiate objects render each generated copy in the order produced by the
 container.
 
 The stored bounding box is used for redraw culling. A renderer can skip
-an object whose box does not overlap the redraw area. XDRW off-screen
-layers are limited to the tagged object's box joined with the boxes of
-its CONTENT objects. Painting outside an object's box can be skipped or
-clipped. Boxes should include fills, strokes, images and transformed
-content. This DrawFile's overlap test treats both low and high edges as
-inclusive.
+an object whose box does not overlap the redraw area. Painting outside
+an object's box can be skipped or clipped. Boxes should include fills,
+strokes, images and transformed content.
 
 The format specifies geometry, colour, transparency and compositing.
-Anti-aliasing, coverage, dithering, caches, gradient lookup-table size,
-coarse radial evaluation and the recovery of alpha for non-path objects
-in layers are implementation choices, not format rules.
+It does not specify rasterisation or caching methods.
 
 
 Object layout
@@ -72,10 +67,9 @@ ignored. A USE draws nothing if its opacity is at most zero, its matrix
 is singular (a*d = b*c), its target is missing or circular, or it
 would be more than four USEs deep.
 
-ID is honoured only when its record data is exactly 4 bytes. Next apply
-the Previews and Flat quality checks, then expand MORPH, then render the
-target and apply the main pipeline. The target is CONTENT when present,
-otherwise the fallback. IMAGE or IMAGEZ replaces that target.
+ID is honoured only when its record data is exactly 4 bytes. Expand
+MORPH before applying the main composition rules. The target is CONTENT
+when present, otherwise the fallback. IMAGE or IMAGEZ replaces that target.
 
 FILL, STROKE, STROKES and STROKEX affect a single path target only. In
 multi-object CONTENT, paths use their own Draw colours and the XDRW
@@ -107,10 +101,11 @@ CONTENT group.
              and non-path objects are ignored. A malformed path makes
              the extension fall back.
 
-7  MASK      A word for the mode, then Draw objects drawn into a second
-             layer with colour mapping disabled. Mode 0 uses luminance:
-             m = (54R + 183G + 19B)/256 from the premultiplied mask
-             pixel. Mode 1 uses mask alpha. Other values use luminance.
+7  MASK      A word for the mode, then Draw objects that form the mask.
+             Use their colours without output palette mapping. Mode 0
+             uses luminance: m = (54R + 183G + 19B)/256 from the
+             premultiplied mask pixel. Mode 1 uses mask alpha. Other
+             values use luminance.
              Multiply the target's premultiplied RGBA by m. A
              transparent mask pixel is black and hides the target.
              A short record is ignored.
@@ -128,12 +123,11 @@ CONTENT group.
              back. Pixels are stored unpremultiplied and premultiplied
              before filtering. Bilinear filtering uses the four nearest
              pixel centres at half-integer coordinates and clamps at
-             image edges. Nearest quality uses the nearest pixel. An
-             image covers the parallelogram of its transformed
-             rectangle.
+             image edges. An image covers the parallelogram of its
+             transformed rectangle.
 
 9  APPDATA   Eight bytes of application ID, padded with spaces (for
-             example "Velarcet"), one word for the application's data
+             example "APPTEST "), one word for the application's data
              version, then private application data. It is not drawn.
              DrawFile ignores APPDATA; an application reads records with
              its own ID, should use the last such record, and should
@@ -243,14 +237,9 @@ CONTENT group.
              Draw rounded a', then update cover to
              1-(1-cover)*(1-a') using that rounded opacity.
 
-             With no FILL, STROKE, IMAGE, MASK, CLIP or BLEND and
-             OPACITY 1, shapes are drawn directly at their own opacity.
-             Otherwise, expanded shapes become CONTENT, translucent
-             steps are wrapped and the main pipeline applies to the
-             whole morph. A step's box is the box of its path
-             coordinates and Bezier control points. With a non-zero
-             outline, pad it by five times the width for mitred joins,
-             or half the width plus one Draw unit for other joins.
+             Each shape has its own opacity. The normal composition
+             rules apply to the whole expanded morph. The bounds must
+             cover the expanded shapes, including their strokes.
              An older reader may ignore MORPH and draw the fallback.
 
 13 STROKES  A word n (1 to 16), then n entries, drawn from lowest to
@@ -274,15 +263,10 @@ CONTENT group.
              The same limit applies to the path's own dash block.
 
              Triangle-cap width and length fields are in 1/16 of line
-             width. The renderer passes 16 times each value to
-             Draw_ProcessPath, whose units are 1/256. Strokes are at
-             least one device pixel wide; width zero has the same
-             minimum.
-
-             Draw_ProcessPath flattens paths at the render flatness,
-             thickens strokes and flattens them again. Open sub-paths
-             are closed for filling. The default mitre limit is 10;
-             STROKEX supplies a different limit.
+             width. Strokes are at least one device pixel wide; width
+             zero has the same minimum. Open sub-paths are closed for
+             filling. The default mitre limit is 10; STROKEX supplies a
+             different limit.
 
 14 ID        One nonzero unsigned word. Names this entire tagged
              object, including its extension, without changing how
@@ -303,9 +287,7 @@ CONTENT group.
              Store an empty group of exactly 36 bytes as the fallback.
              For correct culling, the tagged-object box must cover the
              transformed target; give the empty fallback the same box.
-             The renderer does not check these box contents when
-             deciding whether USE is valid, but an undersized box can
-             skip or clip the clone.
+             An undersized box can skip or clip the clone.
              With the required empty fallback, older readers such as
              Draw draw nothing for the USE. A writer may instead store a
              resolved fallback for older readers. This renderer then draws that
@@ -317,28 +299,21 @@ CONTENT group.
              (a*d = b*c), or a reference chain more than four USEs deep
              draws nothing.
 
-             DrawFile indexes IDs once per render, including IDs inside
-             groups, tagged fallbacks, CONTENT, MASK and Vector containers.
-             It indexes stored objects, not rendered copies.
+             IDs are resolved in stored objects, including groups,
+             tagged fallbacks, CONTENT, MASK and Vector containers,
+             but not in copies drawn for a USE.
 
 Layer composition
 -----------------
 
-When a layer is needed, render the target into a premultiplied RGBA
-layer. Its device box is the tagged object's box joined with the boxes
-of all CONTENT objects. Render MASK into a second layer with colour
-mapping disabled. Scale the target's premultiplied RGBA by the mask
-alpha, or by (54R + 183G + 19B)/256 from the premultiplied mask pixel in
-luminance mode. A transparent mask pixel is black and hides the target.
-Apply CLIP coverage, then OPACITY, then BLEND or premultiplied
-source-over. Source-over is dst = src + dst*(1-alpha_s).
+Use premultiplied RGBA for composition. Apply MASK, CLIP coverage and
+OPACITY in that order, then BLEND or premultiplied source-over.
+Source-over is dst = src + dst*(1-alpha_s).
 
-A single path target with no MASK or BLEND is drawn directly when
-opacity is 1 or there is only one paint. The order is fill, STROKES
-entries from first to last, then the path outline. If opacity is below
-1 and there are two or more paints, a layer prevents overlapping paints
-from being shown twice. For multi-object CONTENT, each path uses its own
-Draw colours. FILL and STROKE do not override them.
+For a single path, paint the fill, STROKES entries from first to last,
+then the path outline. Apply object opacity once to the combined result.
+For multi-object CONTENT, each path uses its own Draw colours. FILL and
+STROKE do not override them.
 
 CLIP uses the per-pixel maximum fill coverage of its paths. Each path
 uses its own winding rule. Outlines and non-path objects are ignored.
@@ -415,26 +390,24 @@ In either FILL or STROKE the path clips the picture. Repeat (2) tiles in
 both transformed axes; other spread values, including pad (0), draw
 one copy, transparent outside its footprint. The paint opacity
 multiplies pixel alpha. An embedded IMAGEZ is self-contained when the
-path is copied between drawings and reuses the IMAGEZ decoder and
-colour mapping without a file-wide image catalogue. Convert sprites
-to IMAGEZ when writing this paint; raw Draw sprite objects are not
+path is copied between drawings. Convert sprites to IMAGEZ when
+writing this paint; raw Draw sprite objects are not
 embedded. Put the picture's average colour in the corresponding
 plain Draw path colour in the fallback. Older readers such as Draw
 show only that colour; do not add a separate fallback sprite.
 
 Picture pixels are unpremultiplied and are premultiplied before
 filtering. Bilinear sampling uses the four nearest pixel centres at
-half-integer coordinates and clamps at image edges. Nearest quality
-uses the nearest pixel. A repeating picture wraps in both axes.
+half-integer coordinates and clamps at image edges. A repeating
+picture wraps in both axes.
 
 
 XDOC document settings
 ----------------------
 
-XDOC (&1601) is a Tagged object used by applications for settings
-that belong to the whole drawing, such as layers, grid, guides, swatches
-and page setup. Its layout is the same as XDRW: a type 7 header and
-bounding box, the tag, a fallback object, then a version 1 extension
+XDOC (&1601) is a Tagged object for document-level application metadata.
+Its layout is the same as XDRW: a type 7 header and bounding box, the
+tag, a fallback object, then a version 1 extension
 header with the Adler-32 of the fallback and flags 0, followed by
 APPDATA records. A harmless fallback is a 68-byte path with a point box,
 transparent fill and outline, zero width and style, and Move(0,0),
@@ -443,40 +416,12 @@ XDOC data. An application should write at most one XDOC at top level
 after the font table.
 
 
-Rendering
----------
+Renderer compatibility
+----------------------
 
-This section describes implementation choices, not normative XDRW
-rules. They are not required of another renderer.
-
-XDRW is rendered on screen or to a sprite in 32bpp, 16bpp
-(1:5:5:5, 5:6:5 or 4:4:4:4), and 8, 4, 2 or 1 bpp with any palette.
-At 1, 2 and 4 bpp, colours are dithered from the two palette colours
-that mix closest; at 8 bpp the nearest palette colour is selected
-through a ColourTrans table with light ordered dithering. The dither
-depends only on pixel position, so separately redrawn areas match.
-Unsupported output modes draw the fallback.
-
-Shapes are anti-aliased unless Aliased quality is set. Off-screen
-layers use at most 4M pixels per object and nest at most four layers;
-past either limit, or if memory cannot be claimed, the fallback is
-drawn. An opaque IMAGE may use PutSpriteTransformed in 32bpp; other
-images are sampled by the rasteriser.
-
-Coverage uses exact area at 1/256-pixel precision. Non-zero coverage
-clamps at 1; even-odd coverage folds. Aliased quality thresholds at
-50%. This renderer uses a 256-entry gradient table and evaluates
-on-screen radial gradients at the corners of each 4 by 4 pixel block,
-then blends between them. Printing evaluates every pixel. It dithers
-palette output; caches do not change the rendered result. For non-path
-objects in layers, it can render on black and white to recover
-premultiplied colour and alpha.
-
-When printing, an XDRW object is rendered at up to 300 dpi, reduced if
-it would exceed 2M pixels. If that would require less than 45 dpi, or
-memory cannot be claimed, the fallback is drawn. Objects that need a
-backdrop are rendered with the earlier DrawFile objects beneath them;
-the result is plotted as a 32bpp sprite with a 1bpp mask.
+This renderer may draw the fallback when the output mode is unsupported
+or the extension exceeds rendering resource limits. These limits do not
+change the file layout.
 
 Software that draws DrawFiles itself, including !Draw, shows the
 fallback. If another program rewrites the fallback without updating
@@ -489,4 +434,4 @@ Bounding boxes
 The XDRW object's box must cover everything it draws: the fallback,
 CONTENT objects, strokes and images. The DrawFile header box must cover
 all objects. DrawFile uses these boxes to skip objects outside the area
-being redrawn and to size the buffer used for printing.
+being redrawn.
