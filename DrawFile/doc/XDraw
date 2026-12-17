@@ -4,7 +4,10 @@ XDRW: extended DrawFile objects
 DrawFile renders gradients, picture paints, transparency, clipping,
 masks, group opacity, RGBA images, morphs, multiple strokes and clones
 in ordinary DrawFiles. The data lives inside Tagged objects (type 7), so
-older software still draws a fallback.
+older software still draws a fallback. The format is self-contained and
+does not mirror SVG; the only external specifications referenced are W3C
+Compositing and Blending Level 1 (for BLEND) and RFC 1950 / PNG row
+filters (for IMAGEZ).
 
 Words are 32-bit and little-endian. "16.16" means fixed point with
 65536 = 1.0. Colours are Draw colours, &BBGGRR00. Coordinates are Draw
@@ -45,9 +48,13 @@ The object size includes all of these parts. The fallback is what
 software without XDRW draws. It must be one object; use a group for
 more than one. The extension header follows the fallback immediately.
 Version must be 1. The checksum is the Adler-32 (RFC 1950) of all bytes
-of the fallback object, including its header. Flags are currently
-ignored. A bad version, checksum or extension layout makes DrawFile
-draw the fallback.
+of the fallback object, including its header. It is for staleness
+detection rather than transport integrity: if a program that does not
+understand XDRW edits the fallback and writes the tagged object back out
+with the old trailing records still attached, the checksum fails and
+DrawFile draws the edited fallback instead of stale extension data.
+Flags are currently ignored. A bad version, checksum or extension layout
+makes DrawFile draw the fallback.
 
 Each record is a word type, a word size (including the 8-byte record
 header, at least 8 and a multiple of 4), then size - 8 bytes of data.
@@ -56,6 +63,14 @@ makes DrawFile draw the fallback. Trailing bytes too short for a record
 header are ignored. Unknown types are skipped. For a type that supplies
 a single value, the last applicable record replaces the earlier one;
 records are not combined.
+
+In the record descriptions below, "the target" means the object or
+objects that the XDRW records operate on. It does not follow the
+records: it is the CONTENT record when one is present, or the fallback
+object (at +28, before the extension header) otherwise. A writer only
+needs CONTENT when the XDRW target differs from the fallback shown to
+older software. IMAGE or IMAGEZ supplies pixels directly in place of
+that target.
 
 
 Records
@@ -112,7 +127,12 @@ CONTENT group.
 
 8  IMAGE     Words: width, height, then a, b, c, d (16.16) and e, f
              (Draw units), then width x height x 4 bytes of
-             unpremultiplied R, G, B, A pixels, top row first.
+             unpremultiplied R, G, B, A pixels, top row first. Each
+             pixel is four bytes in memory order: byte 0 = R, byte 1 =
+             G, byte 2 = B, byte 3 = A (matching PNG RGBA byte order
+             and the byte layout of a little-endian RISC OS 32bpp
+             &AABBGGRR sprite word; Draw colour words are &BBGGRR00,
+             with R in byte 1).
              Width and height must be 1 to 16384. The payload must
              contain every pixel; extra bytes are ignored. Pixel (u, v),
              measured from the top left, is placed at
@@ -158,8 +178,10 @@ CONTENT group.
              a, b, c, d, e, f, then n, then n bytes of zlib data.
              Width and height must be 1 to 16384; n must be at least 6.
              Kind 0 is RGBA: each PNG-filtered row has a filter byte and
-             width x 4 bytes of R, G, B, A. Kind 1 is RGB with width x 3
-             bytes and is drawn opaque. Filters are PNG filters 0 to 4;
+             width x 4 bytes of R, G, B, A in the same byte order as
+             IMAGE (byte 0 = R, byte 1 = G, byte 2 = B, byte 3 = A).
+             Kind 1 is RGB with width x 3 bytes (byte 0 = R, byte 1 = G,
+             byte 2 = B) and is drawn opaque. Filters are PNG filters 0 to 4;
              bytes-per-pixel is 4 or 3 respectively. Other kinds or
              invalid dimensions make the extension fall back. A bad
              zlib stream or checksum also draws the fallback. Filtered
@@ -400,6 +422,53 @@ Picture pixels are unpremultiplied and are premultiplied before
 filtering. Bilinear sampling uses the four nearest pixel centres at
 half-integer coordinates and clamps at image edges. A repeating
 picture wraps in both axes.
+
+
+Examples
+--------
+
+1. A gradient-filled path (no CONTENT needed)
+
+The fallback path is the target. Older readers draw its solid fill
+colour; DrawFile replaces that fill with the linear gradient.
+
+  +0       Tagged header: type 7, total size, bounding box
+  +24      tag &1600
+  +28      fallback: ordinary Path (type 2), solid fill colour, n bytes
+  +28+n    extension header: version 1, Adler-32(fallback), flags 0
+  +40+n    FILL record: type 2, size 68 (8 + 15 words):
+             kind 1 (linear), spread 0 (pad), opacity &10000, reserved 0
+             x1, y1, x2, y2
+             stop count 2
+             stop 0: offset 0, colour &0000FF00 (red), opacity &10000
+             stop 1: offset &10000, colour &FF000000 (blue), opacity &10000
+
+2. A translucent group (using CONTENT)
+
+Here the fallback holds the same objects with colours pre-mixed against
+white for older readers. CONTENT supplies the real opaque objects as the
+target, and OPACITY blends the whole group once so overlapping children
+do not darken each other.
+
+  +0       Tagged header: type 7, total size, bounding box
+  +24      tag &1600
+  +28      fallback: Group (type 6) with pre-blended colours, n bytes
+  +28+n    extension header: version 1, Adler-32(fallback), flags 0
+  +40+n    CONTENT record: type 1, size 8 + m, then Group (m bytes)
+             holding the objects in their real opaque colours
+           OPACITY record: type 5, size 12, opacity &8000 (50%)
+
+3. A clipped group (no CONTENT needed)
+
+The fallback group is the target. Older readers draw it unclipped;
+DrawFile clips it to the path inside CLIP.
+
+  +0       Tagged header: type 7, total size, bounding box
+  +24      tag &1600
+  +28      fallback: Group (type 6) of artwork to clip, n bytes
+  +28+n    extension header: version 1, Adler-32(fallback), flags 0
+  +40+n    CLIP record: type 6, size 8 + c, then Path (c bytes) defining
+             the clip region
 
 
 XDOC document settings
