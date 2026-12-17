@@ -191,9 +191,13 @@ A tag this DrawFile does not implement is drawn by drawing the enclosed object a
 | 36+n | 4 | Flags. 0 |
 | 40+n | n | Records |
 
-The fallback is what software that does not know the tag draws. If the checksum does not match, this DrawFile does the same: another program has rewritten the fallback and left the records behind. !Draw loads and saves a tagged object unchanged. Its move, rotate and scale have no case for one, so they leave it alone.
+The fallback is what software that does not know the tag draws. The checksum is for staleness detection rather than transport integrity: if another program rewrites the fallback and leaves the old trailing records behind, the checksum fails and this DrawFile draws the edited fallback instead of stale extension data. !Draw loads and saves a tagged object unchanged. Its move, rotate and scale have no case for one, so they leave it alone.
 
 A record is a word type, a word size (including those 8 bytes, a multiple of 4) and then the data. An unknown type is skipped. The same type twice uses the last copy. Trailing bytes too short for a record header are ignored. A record with an invalid size or one that runs outside the object selects the fallback. A well-formed record with invalid data follows that record's rule: it may be ignored or may select the fallback when used. A record of types 1 to 8, 10 to 13 or 15 changes the picture. With none of those, the fallback is drawn by the ordinary renderer, so an object that carries only application data looks like its fallback.
+
+In the record descriptions below, "the target" means the object or objects that the XDRW records operate on. It does not follow the records: it is the CONTENT record when one is present, or the fallback object (at offset 28, before the extension header) otherwise. A writer only needs CONTENT when the XDRW target differs from the fallback shown to older software. IMAGE or IMAGEZ supplies pixels directly in place of that target.
+
+The format is self-contained and does not mirror SVG; the only external specifications referenced are W3C Compositing and Blending Level 1 (for BLEND) and RFC 1950 / PNG row filters (for IMAGEZ).
 
 The bounding box covers the fallback, the CONTENT objects, the strokes and the images. Enclosing groups cover that box in turn.
 
@@ -239,9 +243,9 @@ Replaces the object. The fallback is usually a sprite.
 | 4 | 4 | Height in pixels, 1 to 16384 |
 | 8 | 16 | a, b, c, d, 16.16 |
 | 24 | 8 | e, f, Draw units |
-| 32 | 4wh | Pixels, unpremultiplied R, G, B, A, top row first |
+| 32 | 4wh | Pixels, unpremultiplied R, G, B, A (byte 0 = R, byte 1 = G, byte 2 = B, byte 3 = A), top row first |
 
-Pixel (u, v), measured from the top left, is placed at `(e, f) + [a c; b d] (256u, 256(height-v))`. With a and d equal to 1, a pixel is one OS unit.
+Pixel (u, v), measured from the top left, is placed at `(e, f) + [a c; b d] (256u, 256(height-v))`. With a and d equal to 1, a pixel is one OS unit. On little-endian ARM, the pixel byte order matches both PNG RGBA and a standard RISC OS 32bpp `&AABBGGRR` sprite word (whereas Draw colour words are `&BBGGRR00`, with R in byte 1).
 
 Invalid dimensions or a short pixel array select the fallback. Extra pixel bytes are ignored.
 
@@ -278,7 +282,7 @@ A compressed IMAGE. An older reader skips the record and, with nothing else to d
 | 32 | 4 | Length n of the stream that follows |
 | 36 | n | zlib stream (RFC 1950), deflate, no preset dictionary |
 
-Kind 0 is RGBA: each row is a PNG filter byte (0 none, 1 sub, 2 up, 3 average, 4 Paeth, applied four bytes apart) and then width times 4 bytes of R, G, B, A. Kind 1 is the same with three bytes per pixel and no alpha, drawn opaque. Any other kind selects the fallback. The record is padded to a word. Width and height are 1 to 16384, and the decompressed rows are at most 64 MiB. A bad stream or a bad Adler-32 selects the fallback. IMAGEZ rows are top first, as for IMAGE.
+Kind 0 is RGBA: each row is a PNG filter byte (0 none, 1 sub, 2 up, 3 average, 4 Paeth, applied four bytes apart) and then width times 4 bytes of R, G, B, A in the same byte order as IMAGE (byte 0 = R, byte 1 = G, byte 2 = B, byte 3 = A). Kind 1 is the same with three bytes per pixel (byte 0 = R, byte 1 = G, byte 2 = B) and no alpha, drawn opaque. Any other kind selects the fallback. The record is padded to a word. Width and height are 1 to 16384, and the decompressed rows are at most 64 MiB. A bad stream or a bad Adler-32 selects the fallback. IMAGEZ rows are top first, as for IMAGE.
 
 #### MORPH (12)
 
@@ -378,6 +382,46 @@ A picture paint then has an IMAGEZ body, the data of record 11 without its type 
 An unknown kind, or a paint too short for its kind, selects the fallback.
 
 Picture pixels are unpremultiplied and are premultiplied before filtering. Bilinear sampling uses the four nearest pixel centres at half-integer coordinates and clamps at image edges. A non-repeating picture is transparent outside its footprint; a repeating picture wraps in both axes.
+
+#### Examples
+
+1. **Gradient-filled path (no CONTENT needed).** The fallback path is the target; older readers draw its solid fill colour while DrawFile replaces that fill with the linear gradient:
+
+```
++0       Tagged header: type 7, total size, bounding box
++24      tag &1600
++28      fallback: ordinary Path (type 2), solid fill colour, n bytes
++28+n    extension header: version 1, Adler-32(fallback), flags 0
++40+n    FILL record: type 2, size 68 (8 + 15 words):
+           kind 1 (linear), spread 0 (pad), opacity &10000, reserved 0
+           x1, y1, x2, y2
+           stop count 2
+           stop 0: offset 0, colour &0000FF00 (red), opacity &10000
+           stop 1: offset &10000, colour &FF000000 (blue), opacity &10000
+```
+
+2. **Translucent group (using CONTENT).** The fallback holds the objects with colours pre-mixed against white for older readers. `CONTENT` supplies the real opaque objects as the target, and `OPACITY` blends the whole group once so overlapping children do not darken each other:
+
+```
++0       Tagged header: type 7, total size, bounding box
++24      tag &1600
++28      fallback: Group (type 6) with pre-blended colours, n bytes
++28+n    extension header: version 1, Adler-32(fallback), flags 0
++40+n    CONTENT record: type 1, size 8 + m, then Group (m bytes)
+           holding the objects in their real opaque colours
+         OPACITY record: type 5, size 12, opacity &8000 (50%)
+```
+
+3. **Clipped group (no CONTENT needed).** The fallback group is the target; older readers draw it unclipped while DrawFile clips it to the path inside `CLIP`:
+
+```
++0       Tagged header: type 7, total size, bounding box
++24      tag &1600
++28      fallback: Group (type 6) of artwork to clip, n bytes
++28+n    extension header: version 1, Adler-32(fallback), flags 0
++40+n    CLIP record: type 6, size 8 + c, then Path (c bytes) defining
+           the clip region
+```
 
 #### Renderer compatibility
 
